@@ -1,8 +1,10 @@
 import json
 import os
 from unittest.mock import Mock
+from urllib.parse import parse_qs, urlencode, urlparse
 
 import pytest
+import requests
 
 from flin_gtm_mcp import auth
 
@@ -61,25 +63,63 @@ def test_atomic_private_token_file(tmp_path):
     assert list(path.parent.iterdir()) == [path]
 
 
-def test_login_only_requests_readonly(oauth, monkeypatch):
+def test_login_only_requests_readonly(oauth, monkeypatch, caplog):
+    _, _, token_path = oauth
     creds = Mock(scopes=auth.SCOPES, granted_scopes=auth.SCOPES)
     creds.to_json.return_value = "{}"
-    flow = Mock()
-    flow.run_local_server.return_value = creds
-    factory = Mock(return_value=flow)
-    monkeypatch.setattr(auth.InstalledAppFlow, "from_client_config", factory)
-    assert auth.login()["authenticated"]
-    assert factory.call_args.kwargs["scopes"] == [auth.SCOPE]
-    assert flow.run_local_server.call_args.kwargs["include_granted_scopes"] == "false"
+    fetch = Mock()
+    monkeypatch.setattr(auth.DesktopFlow, "fetch_token", fetch)
+    monkeypatch.setattr(auth.DesktopFlow, "credentials", property(lambda _: creds))
+    # A browser launch would be unexpected (stub both launch surfaces).
+    monkeypatch.setattr("webbrowser.open", Mock(side_effect=AssertionError("browser opened")))
+    result = auth.begin_login()
+    login_id = result["login_id"]
+    assert auth.login_status(login_id) == {"login_status": "pending", "authenticated": False}
+    assert auth.login_status("unrelated")["login_status"] == "unknown"
+    link = urlparse(result["authorization_url"])
+    params = parse_qs(link.query)
+    assert (link.scheme, link.netloc) == ("https", "accounts.google.com")
+    assert set(params["prompt"][0].split()) == {"consent", "select_account"}
+    assert params["scope"] == auth.SCOPES
+    assert params["code_challenge_method"] == ["S256"]
+    assert params["access_type"] == ["offline"]
+    assert params["include_granted_scopes"] == ["false"]
+    assert "test-secret" not in result["authorization_url"]
+    redirect = params["redirect_uri"][0]
+    assert urlparse(redirect).hostname == "127.0.0.1"
+    assert not token_path.exists()
+    with pytest.raises(auth.AuthError, match="already in progress"):
+        auth.begin_login()
+    assert requests.get(redirect, params={"state": "wrong", "code": "fake"}, timeout=2).status_code == 400
+    fetch.assert_not_called()
+    res = requests.get(redirect, params={"state": params["state"][0], "code": "fake-code"},
+                       timeout=2)
+    assert res.status_code == 200 and "fake-code" not in res.text
+    assert auth._ATTEMPT.done.wait(3)
+    assert auth.login_status(login_id)["authenticated"]
+    assert token_path.exists()
+    assert fetch.call_count == 1
+    assert "fake-code" not in caplog.text
 
 
 def test_login_error_does_not_expose_secret(oauth, monkeypatch):
     monkeypatch.setattr(
-        auth.InstalledAppFlow, "from_client_config", Mock(side_effect=ValueError("secret"))
+        auth.DesktopFlow, "from_client_config", Mock(side_effect=ValueError("secret"))
     )
     with pytest.raises(auth.AuthError) as error:
-        auth.login()
+        auth.begin_login()
     assert "secret" not in str(error.value)
+
+
+def test_login_link_expires_and_old_token_is_retained(oauth, monkeypatch):
+    _, _, path = oauth
+    path.write_text("previous")
+    monkeypatch.setattr(auth, "_LOGIN_TIMEOUT", 0.05)
+    result = auth.begin_login()
+    assert auth._ATTEMPT.done.wait(3)
+    assert auth.login_status(result["login_id"])["login_status"] == "expired"
+    assert auth._ATTEMPT.url is None
+    assert path.read_text() == "previous"
 
 
 def test_token_symlink_and_hardlink_rejected(tmp_path):
@@ -201,11 +241,18 @@ def test_inline_login_preserves_client_token_cache_and_readonly_scope(tmp_path, 
     assert inline_path == auth.token_file({'installed': {'client_id': 'same.apps.googleusercontent.com'}})
     creds = Mock(scopes=auth.SCOPES, granted_scopes=auth.SCOPES)
     creds.to_json.return_value = '{}'
-    flow = Mock()
-    flow.run_local_server.return_value = creds
-    factory = Mock(return_value=flow)
+    original = auth.DesktopFlow.from_client_config
+    factory = Mock(side_effect=original)
     monkeypatch.setattr(auth.DesktopFlow, 'from_client_config', factory)
-    result = auth.login()
+    monkeypatch.setattr(auth.DesktopFlow, "fetch_token", Mock())
+    monkeypatch.setattr(auth.DesktopFlow, "credentials", property(lambda _: creds))
+
+    def finish(url):
+        values = parse_qs(urlparse(url).query)
+        query = urlencode({"state": values["state"][0], "code": "fake"})
+        assert requests.get(f'{values["redirect_uri"][0]}?{query}', timeout=2).ok
+
+    result = auth.login(show_url=finish)
     assert result['authenticated']
     assert factory.call_args.args[0] == inline_data
     assert factory.call_args.kwargs['scopes'] == [auth.SCOPE]

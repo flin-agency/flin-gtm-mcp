@@ -1,6 +1,9 @@
 import json
 import sys
+from urllib.parse import parse_qs, urlparse
 
+import anyio
+import httpx
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
@@ -16,11 +19,11 @@ async def test_real_stdio_handshake_tools_and_validation():
         await session.initialize()
         response = await session.list_tools()
         tools = {tool.name: tool for tool in response.tools}
-        assert len(tools) == 35
+        assert len(tools) == 37
         assert "gtm_get_live_version" in tools
         for name, tool in tools.items():
             assert tool.annotations.destructiveHint is False
-            if name != "gtm_authenticate":
+            if name not in {"gtm_authenticate", "start_google_login"}:
                 assert tool.annotations.readOnlyHint is True
         assert all(
             not any(x in name for x in ("publish", "delete", "update", "create")) for name in tools
@@ -49,3 +52,38 @@ async def test_real_stdio_handshake_tools_and_validation():
         assert bad.isError
         bad = await session.call_tool("gtm_lookup_container", {"tag_id": "GTM-A", "destination_id": "AW-1"})
         assert bad.isError
+
+
+async def test_stdio_starts_login_without_waiting_for_callback():
+    params = StdioServerParameters(
+        command=sys.executable, args=["-m", "flin_gtm_mcp"],
+        env={"FLIN_GTM_CLIENT_ID": "synthetic.apps.googleusercontent.com",
+             "FLIN_GTM_CLIENT_SECRET": "synthetic-secret"},
+    )
+    async with stdio_client(params) as (read, write), ClientSession(read, write) as session:
+        await session.initialize()
+        with anyio.fail_after(3):
+            response = await session.call_tool("start_google_login", {})
+        assert not response.isError
+        result = response.structuredContent or json.loads(response.content[0].text)
+        assert "synthetic-secret" not in json.dumps(result)
+        parsed = urlparse(result["authorization_url"])
+        assert (parsed.scheme, parsed.netloc) == ("https", "accounts.google.com")
+        query = parse_qs(parsed.query)
+        login_id = {"login_id": result["login_id"]}
+        status = await session.call_tool("google_login_status", login_id)
+        assert not status.isError
+        state = status.structuredContent or json.loads(status.content[0].text)
+        assert state["login_status"] == "pending"
+        async with httpx.AsyncClient(trust_env=False) as client:
+            denied = await client.get(query["redirect_uri"][0],
+                                      params={"state": query["state"][0], "error": "access_denied"})
+            assert denied.status_code == 400
+        with anyio.fail_after(3):
+            while True:
+                status = await session.call_tool("google_login_status", login_id)
+                state = status.structuredContent or json.loads(status.content[0].text)
+                if state["login_status"] == "failed":
+                    break
+                await anyio.sleep(0.01)
+        assert not state["authenticated"]

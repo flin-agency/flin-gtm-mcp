@@ -52,7 +52,11 @@ async def check(wheel_dir=None, expected_version=None):
         )
         async with stdio_client(params) as (read, write), ClientSession(read, write) as session:
             await session.initialize()
-            assert len((await session.list_tools()).tools) == 35
+            tools = {tool.name for tool in (await session.list_tools()).tools}
+            assert {"gtm_authenticate", "gtm_auth_status", "connection_status"} <= tools
+            if expected_version is None or expected_version == version:
+                assert len(tools) == 37
+                assert {"start_google_login", "google_login_status"} <= tools
             local = await session.call_tool("connection_status", {})
             state = local.structuredContent or json.loads(local.content[0].text)
             assert not local.isError
@@ -68,7 +72,7 @@ async def check(wheel_dir=None, expected_version=None):
             assert status["server_version"] == (expected_version or version)
             assert not status["authenticated"] and "login missing" in status["message"]
             assert values["client_secret"] not in json.dumps(status)
-    print("Archived MCPB: isolated uv launch, handshake and 35 tools verified.")
+    print("Archived MCPB: isolated uv launch, handshake and expected tools verified.")
 
 
 if __name__ == "__main__":

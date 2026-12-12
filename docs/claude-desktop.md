@@ -9,8 +9,10 @@
 3. Create an OAuth client of type **Desktop app**. Obtain its client ID and client secret from the responsible administrator/password manager.
 4. Enter them in the extension settings under **OAuth client ID** and **OAuth client secret**.
    No JSON download is necessary. The secret field is marked sensitive; Claude manages the setting storage.
-5. Use `gtm_authenticate` in Claude to open browser consent. The login waits up to
-   120 seconds. If Claude times out first, use the CLI login below and retry.
+5. Use `start_google_login` (or `gtm_authenticate`) in Claude. Open the returned temporary
+   link on the same computer within 120 seconds and choose the Google account explicitly.
+   No browser starts automatically. Check `google_login_status` using the returned `login_id`
+   after Google consent.
 
 The Google account must have access to the GTM containers. The server requests
 only the read-only scope. No Google Cloud project, OAuth client or credentials are

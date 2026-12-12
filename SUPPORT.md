@@ -3,13 +3,14 @@
 First ask Claude: “Run `connection_status` for flin Google Tag Manager.” It reports
 the running `server_version`, configuration, local authentication state and a next
 step. `unknown` means local credentials are not live-verified; `not_checked` is
-expected. After explicit login with `gtm_authenticate`, call `gtm_list_accounts`.
+expected. After `start_google_login`, open the returned link on this computer, check
+`google_login_status` with the returned `login_id`, then call `gtm_list_accounts`.
 A successful list is the live connection test; an empty list means no visible accounts.
 Do not share the account list in a public issue.
 
 - Incomplete settings: get the matching Google Desktop OAuth client ID/secret from
   your administrator/password manager. Both are required; no JSON is needed.
-- Login expired/revoked: request `gtm_authenticate` and complete Google consent.
+- Login expired/revoked: request a new login link and complete Google consent before it expires.
 - 403: check account access, Tag Manager API enablement and quota with the administrator.
 - 429: wait before retrying. Other applications may share the Google project's quota.
 - Unsupported bundle: update Claude Desktop to a version supporting MCPB v0.4/uv,

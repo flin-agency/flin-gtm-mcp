@@ -1,3 +1,11 @@
+# 0.2.5 — Choose your Google account with a login link
+
+- `start_google_login` (also available as `gtm_authenticate`) returns a short-lived
+  Google account-selection link without opening a browser. Open it on the MCP host
+  and check `google_login_status` with the returned ID.
+- CLI login prints the link before waiting; read-only permissions, local token
+  storage and the existing status tools are unchanged.
+
 # 0.2.4 — Consistent desktop setup and local connection status
 
 - Add `connection_status`: actual server version, configured/incomplete, local auth
