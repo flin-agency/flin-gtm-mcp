@@ -64,6 +64,8 @@ def test_atomic_private_token_file(tmp_path):
 
 
 def test_login_only_requests_readonly(oauth, monkeypatch, caplog):
+    # A loopback-only listener must not depend on hostname resolution.
+    monkeypatch.setattr("socket.getfqdn", Mock(side_effect=AssertionError("DNS resolution")))
     _, _, token_path = oauth
     creds = Mock(scopes=auth.SCOPES, granted_scopes=auth.SCOPES)
     creds.to_json.return_value = "{}"

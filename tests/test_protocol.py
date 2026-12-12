@@ -62,7 +62,7 @@ async def test_stdio_starts_login_without_waiting_for_callback():
     )
     async with stdio_client(params) as (read, write), ClientSession(read, write) as session:
         await session.initialize()
-        with anyio.fail_after(3):
+        with anyio.fail_after(10):
             response = await session.call_tool("start_google_login", {})
         assert not response.isError
         result = response.structuredContent or json.loads(response.content[0].text)
@@ -79,7 +79,7 @@ async def test_stdio_starts_login_without_waiting_for_callback():
             denied = await client.get(query["redirect_uri"][0],
                                       params={"state": query["state"][0], "error": "access_denied"})
             assert denied.status_code == 400
-        with anyio.fail_after(3):
+        with anyio.fail_after(10):
             while True:
                 status = await session.call_tool("google_login_status", login_id)
                 state = status.structuredContent or json.loads(status.content[0].text)

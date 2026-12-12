@@ -13,6 +13,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from socketserver import TCPServer
 from urllib.parse import parse_qs, urlsplit
 
 from google.auth.transport.requests import Request
@@ -195,6 +196,12 @@ class OAuthCallback(BaseHTTPRequestHandler):
 
 
 class CallbackServer(HTTPServer):
+    def server_bind(self):
+        # HTTPServer resolves the local hostname even when binding a literal IP.
+        # This is a fixed IPv4 loopback listener, so no DNS lookup is needed.
+        TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
     def handle_error(self, _request, _address):
         # Never emit callback exceptions or HTTP request details.
         pass
