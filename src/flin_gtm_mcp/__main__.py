@@ -5,6 +5,11 @@ import sys
 from . import __version__, auth
 
 
+def show_login_url(url):
+    print(f"Open this link on this computer within 120 seconds and select your Google account:\n{url}",
+          file=sys.stderr, flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description="flin Google Tag Manager MCP (read-only)")
     parser.add_argument("command", nargs="?", choices=["serve", "login", "status"], default="serve")
@@ -16,7 +21,7 @@ def main():
         mcp.run(transport="stdio")
     else:
         try:
-            result = auth.login() if args.command == "login" else auth.status()
+            result = auth.login(show_url=show_login_url) if args.command == "login" else auth.status()
         except auth.AuthError as exc:
             print(str(exc), file=sys.stderr)
             raise SystemExit(1) from None

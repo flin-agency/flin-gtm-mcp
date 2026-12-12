@@ -1,14 +1,20 @@
 """Explicit local OAuth login; credentials never enter tool responses."""
 
 import hashlib
+import hmac
 import json
 import logging
 import os
+import secrets
 import stat
 import sys
 import tempfile
 import threading
+import time
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from socketserver import TCPServer
+from urllib.parse import parse_qs, urlsplit
 
 from google.auth.transport.requests import Request
 from google.oauth2 import service_account
@@ -22,6 +28,10 @@ TOKEN_URI = "https://oauth2.googleapis.com/token"  # nosec B105
 # The OAuth callback handler logs URLs with authorization codes at INFO.
 logging.getLogger("google_auth_oauthlib.flow").setLevel(logging.WARNING)
 _LOCK = threading.RLock()
+_LOGIN_TIMEOUT = 120
+_ATTEMPT = None
+_CALLBACK_PATH = "/oauth-callback"
+_AUTH_RESULT = {"authenticated": True, "method": "oauth", "scope": SCOPE}
 
 
 class AuthError(RuntimeError):
@@ -136,40 +146,184 @@ def save_token(path: Path, creds: Credentials) -> None:
             os.unlink(tmp)
 
 
-def login() -> dict:
-    """Open Google's consent screen only on an explicit login request."""
+class OAuthCallback(BaseHTTPRequestHandler):
+    def setup(self):
+        self.request.settimeout(2)
+        super().setup()
+
+    def log_message(self, *_args):
+        # Callback URLs hold authorization codes and must not be logged.
+        pass
+
+    def do_GET(self):
+        attempt = self.server.attempt
+        if (self.headers.get("Host") != f"127.0.0.1:{self.server.server_port}"
+                or not self.path.startswith(f"{_CALLBACK_PATH}?")):
+            self.respond(404, "Not found.")
+            return
+        if time.monotonic() >= attempt.deadline:
+            self.respond(410, "Login expired. Return to flin GTM and try again.")
+            return
+        query = urlsplit(self.path).query
+        values = parse_qs(query, max_num_fields=30) if query.count("&") < 30 else {}
+        state = values.get("state", [""])
+        if (len(state) != 1 or not state[0].isascii()
+                or not hmac.compare_digest(state[0], attempt.state)):
+            self.respond(400, "Invalid login attempt.")
+            return
+        if values.get("error"):
+            attempt.account_denied = True
+            self.respond(400, "Google sign-in was not completed. Return to flin GTM.")
+            return
+        codes = values.get("code", [])
+        if len(codes) != 1:
+            self.respond(400, "Missing authorization code.")
+            return
+        # The OAuth library also validates the state before exchanging the code.
+        # Present HTTPS only to its parser; the actual redirect stays on HTTP loopback.
+        attempt.response = f"https://127.0.0.1:{self.server.server_port}{self.path}"
+        self.respond(200, "Google response received. Return to flin GTM and check login status.")
+
+    def respond(self, status, message):
+        body = message.encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "text/plain; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+class CallbackServer(HTTPServer):
+    def server_bind(self):
+        # HTTPServer resolves the local hostname even when binding a literal IP.
+        # This is a fixed IPv4 loopback listener, so no DNS lookup is needed.
+        TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
+    def handle_error(self, _request, _address):
+        # Never emit callback exceptions or HTTP request details.
+        pass
+
+
+class LoginAttempt:
+    def __init__(self, data):
+        self.data = data
+        self.id = secrets.token_hex(16)
+        self.phase = "pending"
+        self.response = None
+        self.account_denied = False
+        self.done = threading.Event()
+        self.deadline = time.monotonic() + _LOGIN_TIMEOUT
+        self.flow = DesktopFlow.from_client_config(
+            data, scopes=SCOPES, autogenerate_code_verifier=True,
+        )
+        self.server = CallbackServer(("127.0.0.1", 0), OAuthCallback)
+        try:
+            self.server.attempt = self
+            self.flow.redirect_uri = f"http://127.0.0.1:{self.server.server_port}{_CALLBACK_PATH}"
+            self.url, self.state = self.flow.authorization_url(
+                access_type="offline", prompt="consent select_account",
+                include_granted_scopes="false",
+            )
+        except Exception:
+            self.server.server_close()
+            raise
+
+    def run(self):
+        phase = "failed"
+        try:
+            with self.server as server:
+                while not self.response and not self.account_denied:
+                    remaining = self.deadline - time.monotonic()
+                    if remaining <= 0:
+                        phase = "expired"
+                        break
+                    server.timeout = min(remaining, 1)
+                    server.handle_request()
+            if self.response:
+                self.flow.fetch_token(authorization_response=self.response)
+                creds = self.flow.credentials
+                if not creds or not creds.has_scopes(SCOPES):
+                    raise AuthError("Read-only Google access was not granted.")
+                if set(creds.granted_scopes or creds.scopes or []) != set(SCOPES):
+                    raise AuthError("Unexpected OAuth scopes. Reconnect read-only.")
+                with _LOCK:
+                    save_token(token_file(self.data), creds)
+                phase = "complete"
+        except Exception:  # noqa: BLE001 -- never expose credential-bearing exceptions
+            phase = "failed"
+        finally:
+            with _LOCK:
+                self.phase = phase
+                self.response = None
+                self.flow = None
+                self.data = None
+                self.url = None
+                self.state = None
+                self.done.set()
+
+
+def _start_login():
+    global _ATTEMPT
     with _LOCK:
         data = config()
         if data.get("type") == "service_account":
             credentials()  # Validate before reporting success.
-            return {"authenticated": True, "method": "service_account", "scope": SCOPE}
+            return None
+        if _ATTEMPT and _ATTEMPT.phase == "pending":
+            raise AuthError("A Google login is already in progress. Wait for the current attempt to finish or expire.")
         try:
-            flow = DesktopFlow.from_client_config(
-                data, scopes=SCOPES, autogenerate_code_verifier=True,
-            )
-            creds = flow.run_local_server(
-                host="127.0.0.1",
-                port=0,
-                open_browser=True,
-                timeout_seconds=120,
-                authorization_prompt_message="",
-                success_message="flin GTM connected. Close this tab.",
-                access_type="offline",
-                prompt="consent",
-                include_granted_scopes="false",
-            )
-            if not creds or not creds.has_scopes(SCOPES):
-                raise AuthError("Read-only Google access was not granted.")
-            if set(creds.granted_scopes or creds.scopes or []) != set(SCOPES):
-                raise AuthError("Unexpected OAuth scopes. Revoke this app and reconnect read-only.")
-            save_token(token_file(data), creds)
-        except AuthError:
-            raise
-        except Exception:  # noqa: BLE001 -- auth boundary must never expose credential-bearing exceptions
-            raise AuthError(
-                "Google login failed or timed out. Retry login and complete browser consent."
-            ) from None
-        return {"authenticated": True, "method": "oauth", "scope": SCOPE}
+            attempt = LoginAttempt(data)
+            worker = threading.Thread(target=attempt.run, daemon=True)
+            try:
+                worker.start()
+            except RuntimeError:
+                attempt.server.server_close()
+                raise
+            _ATTEMPT = attempt
+            return attempt
+        except Exception:  # noqa: BLE001 -- credential-bearing exception boundary
+            raise AuthError("Could not start Google login. Retry with the configured Desktop client.") from None
+
+
+def begin_login() -> dict:
+    """Return the account-selection link immediately; never launch a browser."""
+    with _LOCK:
+        attempt = _start_login()
+        if attempt is None:
+            return {"authenticated": True, "method": "service_account", "scope": SCOPE}
+        return {
+            "authenticated": False,
+            "login_id": attempt.id,
+            "login_status": "pending",
+            "authorization_url": attempt.url,
+            "expires_in_seconds": _LOGIN_TIMEOUT,
+            "next_step": "Open this link on the same computer and choose the Google account "
+                         "with GTM access. After consent, call google_login_status with this login_id.",
+        }
+
+
+def login_status(login_id: str) -> dict:
+    """Inspect this process's last attempt without reading or refreshing stored tokens."""
+    with _LOCK:
+        phase = _ATTEMPT.phase if _ATTEMPT and _ATTEMPT.id == login_id else "unknown"
+        return {"login_status": phase, "authenticated": phase == "complete"}
+
+
+def login(*, show_url) -> dict:
+    """CLI: emit the link before waiting for consent, without opening a browser."""
+    with _LOCK:
+        attempt = _start_login()
+        if attempt is None:
+            return {"authenticated": True, "method": "service_account", "scope": SCOPE}
+        url = attempt.url
+    show_url(url)
+    attempt.done.wait()
+    if attempt.phase != "complete":
+        raise AuthError("Google login failed or timed out. Retry login and complete browser consent.")
+    return _AUTH_RESULT.copy()
 
 
 def credentials():
@@ -249,7 +403,7 @@ def connection_status() -> dict:
         # Merely inspect presence: read_token/credentials would chmod, create dirs or refresh.
         token_file(data).lstat()
     except FileNotFoundError:
-        result["next_step"] = "Request gtm_authenticate, complete Google consent, then " \
+        result["next_step"] = "Request gtm_authenticate, open the returned link on this computer, then " \
                               "call gtm_list_accounts to check live access."
         return result
     except OSError:

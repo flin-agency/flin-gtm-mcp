@@ -2,7 +2,7 @@
   "manifest_version": "0.4",
   "name": "flin-gtm-mcp",
   "display_name": "flin Google Tag Manager",
-  "version": "0.2.4",
+  "version": "0.2.5",
   "description": "Read-only Google Tag Manager: inspect accounts, containers, tags, triggers and versions.",
   "author": {
     "name": "flin agency"
@@ -72,5 +72,5 @@
       "sensitive": true
     }
   },
-  "long_description": "Read-only Google Tag Manager access. Enter your Google Desktop app OAuth client ID and client secret, then request Google authentication. On restart, loads the newest stable compatible 0.2.x server from PyPI (>=0.2.4,<0.3.0). Running sessions keep their version. Google tokens stay in local private files; the same client ID preserves login. Use connection_status for local setup and running version; gtm_list_accounts checks live access. Internet is required for updates; see SUPPORT.md for the installed-environment fallback."
+  "long_description": "Read-only Google Tag Manager access. Enter your Google Desktop app OAuth client ID and client secret, then request a Google login link and choose your account on this computer. On restart, loads the newest stable compatible 0.2.x server from PyPI (>=0.2.4,<0.3.0). Running sessions keep their version. Google tokens stay in local private files; the same client ID preserves login. Use connection_status for local setup and running version; gtm_list_accounts checks live access. Internet is required for updates; see SUPPORT.md for the installed-environment fallback."
 }

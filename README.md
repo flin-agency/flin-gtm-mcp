@@ -9,9 +9,12 @@ Read-only Google Tag Manager MCP server for Claude Desktop and other stdio MCP c
 2. Install the extension. Enter **OAuth client ID** and **OAuth client secret** from
    your administrator/password manager. They must belong to the same Google
    **Desktop app** OAuth client. The secret field is sensitive; no JSON file is needed.
-3. Ask Claude: “Authenticate with flin Google Tag Manager using `gtm_authenticate`.”
-   Complete Google's browser consent using an account with GTM access.
-4. Ask: “Run `connection_status`, then `gtm_list_accounts`.” The first reports local
+3. Ask Claude to start Google login with `start_google_login` (or `gtm_authenticate`).
+   Open the returned link within 120 seconds in a browser **on the same
+   computer**, select the Google account that has GTM access and grant consent.
+   The server does not open a browser. Treat the one-time link as private.
+4. Ask Claude to check `google_login_status` with the returned `login_id`, then
+   run `connection_status` and `gtm_list_accounts`. The first reports local
    setup and the running server version without contacting Google. The second is
    the live connection test; a successful empty list means no visible GTM accounts.
 
@@ -42,7 +45,7 @@ remain available alongside the stable download name.
 
 ## Features
 
-35 tools cover authentication, accounts, containers, workspaces, tags, triggers,
+37 tools cover authentication, accounts, containers, workspaces, tags, triggers,
 variables, folders, built-ins, version headers and versions, plus:
 
 - Public-ID lookup, workspace status and paginated folder contents.
@@ -104,6 +107,9 @@ flin-gtm-mcp login
 flin-gtm-mcp status
 flin-gtm-mcp serve
 ```
+
+`login` prints the temporary Google link to stderr before waiting. Keep the command running
+and open the URL on this computer. The final JSON result stays on stdout.
 
 `serve` (the default) uses stdio. Protocol output is reserved for MCP; diagnostics
 use stderr. OAuth credentials are loaded lazily, so the server starts and lists

@@ -54,12 +54,31 @@ def gtm_auth_status() -> dict:
     )
 )
 def gtm_authenticate() -> dict:
-    """At the user's explicit request, open Google login in the browser (120s timeout).
+    """At the user's explicit request, return a Google account-selection link.
 
-    Saves local credentials only. Does not change GTM data. Prefer the CLI login
-    if the MCP client has a shorter tool timeout.
+    Show the returned link to the user. They open it on the same computer within
+    120 seconds and then call google_login_status with the returned login_id. No browser opens automatically.
+    Saves local credentials only; does not change GTM data. Alias of start_google_login.
     """
-    return safe_call(auth.login)
+    return safe_call(auth.begin_login)
+
+
+@mcp.tool(annotations=ToolAnnotations(
+    readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=True,
+))
+def start_google_login() -> dict:
+    """At the user's request, return a Google account-selection link and login_id.
+
+    Show the returned link to the user; they open it on the same computer
+    within 120 seconds. Check completion with google_login_status using the login_id.
+    """
+    return safe_call(auth.begin_login)
+
+
+@mcp.tool(annotations=READ)
+def google_login_status(login_id: str) -> dict:
+    """Check the interactive attempt with this login_id. No network or token refresh."""
+    return auth.login_status(login_id)
 
 
 @mcp.tool(annotations=READ)
